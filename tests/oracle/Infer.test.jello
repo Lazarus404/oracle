@@ -1,0 +1,38 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import type { Tensor } from oracle.Tensor;
+import { infer, inferAll, inferBytes, inferAllBytes } from oracle.Infer;
+import { fromF32, argmax } from oracle.Tensor;
+import { readText } from std.io.File;
+
+let x = fn(a: F32, b: F32, c: F32, d: F32): Tensor { fromF32("X", [1, 4], [a, b, c, d]) };
+
+let testInfer = fn(t: Test) {
+  T.equal(t, infer("fixtures/identity.onnx", x(0.5f32, 1.5f32, 2.5f32, 3.5f32)).toF32(),
+    [0.5f32, 1.5f32, 2.5f32, 3.5f32]);
+  let model = readText("fixtures/identity.onnx");
+  T.equal(t, inferBytes(model, x(1.0f32, 2.0f32, 3.0f32, 4.0f32)).toF32()[0], 1.0f32);
+  null
+};
+
+let testInferAll = fn(t: Test) {
+  let inputs = [x(1.0f32, 0.0f32, 0.0f32, 0.0f32), x(0.0f32, 2.0f32, 0.0f32, 0.0f32)];
+  let outs = inferAllBytes(readText("fixtures/identity.onnx"), inputs);
+  T.equal(t, outs.len(), 2);
+  T.equal(t, outs[0].toF32(), [1.0f32, 0.0f32, 0.0f32, 0.0f32]);
+  T.equal(t, outs[1].toF32(), [0.0f32, 2.0f32, 0.0f32, 0.0f32]);
+  T.equal(t, inferAll("fixtures/identity.onnx", []).len(), 0);
+  T.throws(t, fn() { inferAll("fixtures/identity.onnx", [fromF32("Q", [1], [1.0f32])]); null });
+  null
+};
+
+// linear.onnx is a classifier of two classes, exported from weights oracle.Train fitted.
+let testLinearModel = fn(t: Test) {
+  let logits = infer("fixtures/linear.onnx", x(0.1f32, 0.9f32, 0.0f32, 0.0f32)).toF32();
+  T.equal(t, logits.len(), 2);
+  T.equal(t, argmax(logits), 1);
+  T.equal(t, argmax(infer("fixtures/linear.onnx", x(0.9f32, 0.1f32, 0.0f32, 0.0f32)).toF32()), 0);
+  null
+};

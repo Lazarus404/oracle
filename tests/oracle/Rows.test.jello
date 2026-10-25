@@ -1,0 +1,30 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import { labelled, regression, featureCount, labels, classCount } from oracle.Rows;
+
+let testLabelled = fn(t: Test) {
+  T.equal(t, labelled([0.1f32, 0.9f32, 1.0f32]), { features: [0.1f32, 0.9f32], label: 1 });
+  T.equal(t, labelled([0.5f32, 2.0f32]).label, 2);
+  T.equal(t, labelled([0.5f32, 0.7f32]).label, 1);
+  T.equal(t, labelled([0.5f32, 0.2f32]).label, 0);
+  T.equal(t, labelled([]), { features: [], label: 0 });
+  null
+};
+
+let testRegression = fn(t: Test) {
+  T.equal(t, regression([1.0f32, 2.0f32, 3.5f32]), { features: [1.0f32, 2.0f32], target: 3.5f32 });
+  T.equal(t, regression([]).target, 0.0f32);
+  null
+};
+
+let testCounts = fn(t: Test) {
+  let rows = [[1.0f32, 0.0f32, 2.0f32], [0.0f32, 1.0f32, 0.0f32], [0.0f32, 0.0f32, 1.0f32]];
+  T.equal(t, featureCount(rows[0]), 2);
+  T.equal(t, featureCount([]), 0);
+  T.equal(t, labels(rows), [2, 0, 1]);
+  T.equal(t, classCount(rows), 3);
+  T.equal(t, classCount([]), 1);
+  null
+};

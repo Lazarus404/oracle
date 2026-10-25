@@ -1,0 +1,218 @@
+package oracle;
+
+/* Training in Jello: a linear model, fitted by stochastic gradient descent
+ * to rows of features and a last label or target column (see oracle.Rows).
+ * As a classifier it is softmax regression, one logit per class; with one
+ * output it is linear regression.
+ *
+ * Weights save as text: a line "INPUTS OUTPUTS", then one line per input of
+ * its OUTPUTS weights, then a line of the OUTPUTS biases, numbers separated
+ * by spaces. fixtures/export_linear.py turns such a file into an ONNX model
+ * that ONNX Runtime runs to the same logits. */
+
+import { argmax, softmax } from oracle.Tensor;
+import type { LabelledRow } from oracle.Rows;
+import { labelled, regression, featureCount, classCount } from oracle.Rows;
+import { readText, writeText } from std.io.File;
+
+// The mean of TOTAL over COUNT rows; 0 for no rows.
+let _mean = fn(total: F64, count: I32): F64 { count == 0 ? 0.0 : total / (count as F64) };
+
+/* A linear model: weights[i][j] multiplies input i into output j, and
+ * bias[j] is added to output j. */
+export typedef Linear = {
+  let inputDim: I32;
+  let outputDim: I32;
+  let weights: Array<Array<F32>>;
+  let bias: Array<F32>;
+};
+export prototype Linear {
+  // A model of INPUTDIM inputs and OUTPUTDIM outputs, its weights and biases all 0.
+  init(inputDim: I32, outputDim: I32) {
+    if (inputDim < 0 || outputDim < 1) {
+      throw `Linear: a model needs at least one output and no negative inputs, not ${inputDim} and ${outputDim}`;
+    }
+    this.inputDim = inputDim;
+    this.outputDim = outputDim;
+    this.weights = Array.new<Array<F32>>(0);
+    while (this.weights.len() < inputDim) { this.weights.push(Array.new<F32>(outputDim)); }
+    this.bias = Array.new<F32>(outputDim);
+  };
+
+  // A model with the same weights and biases, which changes apart from this one.
+  copy(): Linear {
+    let other = new Linear(this.inputDim, this.outputDim);
+    let i = 0;
+    while (i < this.inputDim) { other.weights[i] = Array.copy(this.weights[i]); i++; }
+    other.bias = Array.copy(this.bias);
+    other
+  };
+
+  /* The outputs for FEATURES: the logits of a classifier. Features past the
+   * model's inputs are ignored, and missing ones count as 0. */
+  logits(features: Array<F32>): Array<F32> {
+    let out = Array.copy(this.bias);
+    let i = 0;
+    while (i < this.inputDim && i < features.len()) {
+      let row = this.weights[i];
+      let x = features[i];
+      let j = 0;
+      while (j < this.outputDim) { out[j] = out[j] + x * row[j]; j++; }
+      i++;
+    }
+    out
+  };
+
+  // The class a classifier gives FEATURES: the index of the largest logit.
+  predictClass(features: Array<F32>): I32 { argmax(this.logits(features)) };
+
+  // The value a regression gives FEATURES: its first output.
+  predictValue(features: Array<F32>): F32 { this.logits(features)[0] };
+
+  // The class predicted for each of ROWS, whose last columns are ignored.
+  predictRows(rows: Array<Array<F32>>): Array<I32> {
+    let model = this;
+    rows.map(fn(row: Array<F32>): I32 { model.predictClass(labelled(row).features) })
+  };
+
+  // The share of ROWS whose class the model predicts, from 0 to 1; 0 for no rows.
+  accuracy(rows: Array<Array<F32>>): F64 {
+    let hits = 0;
+    for (row in rows) {
+      let r = labelled(row);
+      if (this.predictClass(r.features) == r.label) { hits++; }
+    }
+    _mean(hits as F64, rows.len())
+  };
+
+  // The mean cross-entropy of the model's class probabilities over ROWS.
+  loss(rows: Array<Array<F32>>): F64 {
+    let total = 0.0;
+    for (row in rows) {
+      let r = this._labelled(row, "loss");
+      let p = softmax(this.logits(r.features))[r.label] as F64;
+      total += -Math.log(Math.max(p, 1.0e-7));
+    }
+    _mean(total, rows.len())
+  };
+
+  // The mean squared error of the model's values over ROWS.
+  regressionLoss(rows: Array<Array<F32>>): F64 {
+    let total = 0.0;
+    for (row in rows) {
+      let r = regression(row);
+      let error = (this.predictValue(r.features) - r.target) as F64;
+      total += error * error;
+    }
+    _mean(total, rows.len())
+  };
+
+  /* Fits the classifier to ROWS: EPOCHS passes over them, each row moving the
+   * weights by RATE times the gradient of its cross-entropy. The model. */
+  fit(rows: Array<Array<F32>>, epochs: I32, rate: F32): Linear {
+    let e = 0;
+    while (e < epochs) {
+      for (row in rows) {
+        let r = this._labelled(row, "fit");
+        let probabilities = softmax(this.logits(r.features));
+        let j = 0;
+        while (j < this.outputDim) {
+          let target = j == r.label ? 1.0f32 : 0.0f32;
+          this._step(r.features, j, rate * (probabilities[j] - target));
+          j++;
+        }
+      }
+      e++;
+    }
+    this
+  };
+
+  /* Fits a regression to ROWS: EPOCHS passes over them, each row moving the
+   * weights of the first output by RATE times the gradient of its squared
+   * error. The model. */
+  fitRegression(rows: Array<Array<F32>>, epochs: I32, rate: F32): Linear {
+    let e = 0;
+    while (e < epochs) {
+      for (row in rows) {
+        let r = regression(row);
+        this._step(r.features, 0, rate * (this.predictValue(r.features) - r.target));
+      }
+      e++;
+    }
+    this
+  };
+
+  // ROW as a labelled row; throws, naming METHOD, when its class is not one of the outputs.
+  _labelled(row: Array<F32>, caller: Bytes): LabelledRow {
+    let r = labelled(row);
+    if (r.label < 0 || r.label >= this.outputDim) {
+      throw `Linear.${caller}: a row has class ${r.label}, but the model has ${this.outputDim} outputs`;
+    }
+    r
+  };
+
+  // Moves output J's bias, and its weights by each feature, down by STEP.
+  _step(features: Array<F32>, j: I32, step: F32): Null {
+    this.bias[j] = this.bias[j] - step;
+    let i = 0;
+    while (i < this.inputDim && i < features.len()) {
+      let row = this.weights[i];
+      row[j] = row[j] - step * features[i];
+      i++;
+    }
+    null
+  };
+
+  // The weights as text, as parse reads them.
+  format(): Bytes {
+    let number = fn(v: F32): Bytes { Std.string(v) };
+    let lines = [`${this.inputDim} ${this.outputDim}`];
+    for (row in this.weights) { lines.push(row.map(number).join(" ")); }
+    lines.push(this.bias.map(number).join(" "));
+    lines.join("\n") + "\n"
+  };
+
+  // Writes the weights to the file at PATH, as read reads them; throws when it cannot.
+  save(path: Bytes): Null {
+    if (!writeText(path, this.format())) { throw `Linear.save: cannot write ${path}`; }
+    null
+  };
+};
+
+// A classifier sized for ROWS: an input for each feature and an output for each class.
+export let forRows = fn(rows: Array<Array<F32>>): Linear {
+  new Linear(rows.len() == 0 ? 0 : featureCount(rows[0]), classCount(rows))
+};
+
+// The numbers of a line of weights; throws, naming LINE, when one is not a number.
+let _numbers = fn(line: Bytes, number: I32): Array<F32> {
+  let fields = line.trim().split(" ").filter(fn(f: Bytes): Bool { f != "" });
+  fields.map(fn(f: Bytes): F32 {
+    try { Float.parse(f) as F32 } catch { throw `Train.parse: line ${number} holds ${f}, not a number`; }
+  })
+};
+
+// A model of the weights in TEXT, as format writes them; throws when TEXT is not in that form.
+export let parse = fn(text: Bytes): Linear {
+  let lines = text.split("\n").filter(fn(l: Bytes): Bool { l.trim() != "" });
+  if (lines.len() == 0) { throw "Train.parse: there are no weights"; }
+  let dims = _numbers(lines[0], 1);
+  if (dims.len() != 2) { throw "Train.parse: line 1 is not INPUTS OUTPUTS"; }
+  let model = new Linear(dims[0] as I32, dims[1] as I32);
+  if (lines.len() != model.inputDim + 2) {
+    throw `Train.parse: ${model.inputDim} inputs need ${model.inputDim + 2} lines, not ${lines.len()}`;
+  }
+  let i = 0;
+  while (i <= model.inputDim) {
+    let values = _numbers(lines[i + 1], i + 2);
+    if (values.len() != model.outputDim) {
+      throw `Train.parse: line ${i + 2} has ${values.len()} numbers, not ${model.outputDim}`;
+    }
+    if (i < model.inputDim) { model.weights[i] = values; } else { model.bias = values; }
+    i++;
+  }
+  model
+};
+
+// A model of the weights in the file at PATH; throws when it cannot be read or parsed.
+export let read = fn(path: Bytes): Linear { parse(readText(path)) };

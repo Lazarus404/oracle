@@ -1,0 +1,10 @@
+// trap: TYPE_MISMATCH 10:1
+// A session is not run after it is closed.
+load { session_open, session_close, session_run } from oracle;
+typedef Session = abstract;
+let open: (Bytes, I32, I32) -> Dynamic = session_open;
+let close: (Session) -> Void = session_close;
+let run: (Session, Bytes, Bytes) -> Bytes = session_run;
+let s = open("fixtures/identity.onnx", 0, 1) as Session;
+close(s);
+run(s, "\x00\x00\x00\x00", "")

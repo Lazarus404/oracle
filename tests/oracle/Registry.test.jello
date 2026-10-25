@@ -1,0 +1,39 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import { Registry } from oracle.Registry;
+import { DType } from oracle.Tensor;
+
+let testRegister = fn(t: Test) {
+  let r = new Registry();
+  r.register("identity", "fixtures/identity.onnx").register("linear", "fixtures/linear.onnx");
+  T.equal(t, r.ids(), ["identity", "linear"]);
+  T.equal(t, r.path("linear"), "fixtures/linear.onnx");
+  T.isNull(t, r.path("other"));
+  r.register("linear", "fixtures/identity.onnx");
+  T.equal(t, r.ids(), ["identity", "linear"]);
+  T.equal(t, r.path("linear"), "fixtures/identity.onnx");
+  null
+};
+
+let testDescribe = fn(t: Test) {
+  let r = new Registry().register("linear", "fixtures/linear.onnx");
+  let info = r.describe("linear");
+  T.equal(t, info.id, "linear");
+  T.equal(t, info.path, "fixtures/linear.onnx");
+  T.equal(t, info.inputs, [{ name: "X", dtype: DType.F32, shape: [1, 4] }]);
+  T.equal(t, info.outputs, [{ name: "Y", dtype: DType.F32, shape: [1, 2] }]);
+  T.throws(t, fn() { r.describe("other"); null });
+  null
+};
+
+let testOpen = fn(t: Test) {
+  let r = new Registry().register("identity", "fixtures/identity.onnx");
+  let s = r.open("identity");
+  T.equal(t, s.inputNames(), ["X"]);
+  s.close();
+  T.throws(t, fn() { r.open("other"); null });
+  T.throws(t, fn() { r.register("broken", "fixtures/missing.onnx").open("broken"); null });
+  null
+};

@@ -1,0 +1,107 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import { Linear, forRows, parse, read } from oracle.Train;
+import { tempDir } from std.sys.Platform;
+
+let rows = fn(): Array<Array<F32>> {
+  [
+    [0.1f32, 0.9f32, 0.0f32, 0.0f32, 1.0f32],
+    [0.2f32, 0.8f32, 0.0f32, 0.0f32, 1.0f32],
+    [0.9f32, 0.1f32, 0.0f32, 0.0f32, 0.0f32],
+    [0.8f32, 0.2f32, 0.0f32, 0.0f32, 0.0f32]
+  ]
+};
+
+let testNew = fn(t: Test) {
+  let m = new Linear(4, 2);
+  T.equal(t, m.inputDim, 4);
+  T.equal(t, m.outputDim, 2);
+  T.equal(t, m.logits([1.0f32, 2.0f32, 3.0f32, 4.0f32]), [0.0f32, 0.0f32]);
+  T.throws(t, fn() { new Linear(2, 0); null });
+  let sized = forRows(rows());
+  T.equal(t, (sized.inputDim, sized.outputDim), (4, 2));
+  null
+};
+
+let testFitReducesLoss = fn(t: Test) {
+  let m = new Linear(4, 2);
+  let before = m.loss(rows());
+  m.fit(rows(), 60, 0.2f32);
+  T.isTrue(t, m.loss(rows()) < before);
+  null
+};
+
+let testFitClassifies = fn(t: Test) {
+  let m = new Linear(4, 2).fit(rows(), 80, 0.2f32);
+  T.equal(t, m.accuracy(rows()), 1.0);
+  T.equal(t, m.predictRows(rows()), [1, 1, 0, 0]);
+  T.equal(t, m.predictClass([0.1f32, 0.9f32, 0.0f32, 0.0f32]), 1);
+  T.throws(t, fn() { m.fit([[0.0f32, 0.0f32, 0.0f32, 0.0f32, 5.0f32]], 1, 0.1f32); null });
+  null
+};
+
+let testCopyIsIndependent = fn(t: Test) {
+  let base = new Linear(4, 2);
+  let snapshot = base.copy();
+  let before = base.loss(rows());
+  base.fit(rows(), 80, 0.2f32);
+  T.isTrue(t, base.loss(rows()) < before);
+  T.equal(t, snapshot.loss(rows()), before);
+  null
+};
+
+let testMultiClass = fn(t: Test) {
+  let three = [[1.0f32, 0.0f32, 2.0f32], [0.0f32, 1.0f32, 0.0f32], [0.0f32, 0.0f32, 1.0f32]];
+  let m = forRows(three).fit(three, 120, 0.3f32);
+  T.equal(t, (m.inputDim, m.outputDim), (2, 3));
+  T.equal(t, m.predictClass([1.0f32, 0.0f32]), 2);
+  T.equal(t, m.predictClass([0.0f32, 1.0f32]), 0);
+  null
+};
+
+let testRegression = fn(t: Test) {
+  let line = [[0.0f32, 0.0f32, 0.0f32], [1.0f32, 0.0f32, 1.0f32], [2.0f32, 0.0f32, 2.0f32],
+    [3.0f32, 0.0f32, 3.0f32]];
+  let m = new Linear(2, 1).fitRegression(line, 120, 0.1f32);
+  T.isTrue(t, m.regressionLoss(line) < 0.05);
+  let four = m.predictValue([4.0f32, 0.0f32]);
+  T.isTrue(t, four > 3.5f32 && four < 4.5f32);
+  null
+};
+
+let testFormatAndParse = fn(t: Test) {
+  let m = new Linear(4, 2).fit(rows(), 40, 0.2f32);
+  let back = parse(m.format());
+  T.equal(t, back.weights, m.weights);
+  T.equal(t, back.bias, m.bias);
+  T.equal(t, back.predictRows(rows()), m.predictRows(rows()));
+  T.equal(t, parse("1 2\n0.5 -1\n0 0.25\n").bias, [0.0f32, 0.25f32]);
+  null
+};
+
+let testParseRefuses = fn(t: Test) {
+  T.throws(t, fn() { parse(""); null });
+  T.throws(t, fn() { parse("2\n"); null });
+  T.throws(t, fn() { parse("1 2\n0.5\n0 0\n"); null });
+  T.throws(t, fn() { parse("1 2\n0.5 x\n0 0\n"); null });
+  T.throws(t, fn() { parse("2 2\n0 0\n0 0\n"); null });
+  null
+};
+
+let testSaveAndRead = fn(t: Test) {
+  let path = tempDir() + "/oracle-train-weights.txt";
+  let m = new Linear(4, 2).fit(rows(), 20, 0.2f32);
+  m.save(path);
+  T.equal(t, read(path).weights, m.weights);
+  T.throws(t, fn() { read(tempDir() + "/oracle-no-such-weights.txt"); null });
+  null
+};
+
+let testReadsFixture = fn(t: Test) {
+  let m = read("fixtures/train_weights.txt");
+  T.equal(t, (m.inputDim, m.outputDim), (4, 2));
+  T.equal(t, m.predictClass([0.1f32, 0.9f32, 0.0f32, 0.0f32]), 1);
+  null
+};

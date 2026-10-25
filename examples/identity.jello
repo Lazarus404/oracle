@@ -1,0 +1,12 @@
+// expect: inputs: X DType.F32 [1, 4]
+// expect: Y = [1.0, 2.0, 3.0, 4.0]
+// Opens a model, says what it takes, and runs it.
+import { open } from oracle.Session;
+import { fromF32 } from oracle.Tensor;
+
+let session = open("fixtures/identity.onnx");
+let input = session.inputs[0];
+let output = session.runOne(fromF32("X", [1, 4], [1.0f32, 2.0f32, 3.0f32, 4.0f32]));
+session.close();
+`inputs: ${input.name} ${input.dtype} ${input.shape}\n`
+  + `${output.name} = ${output.toF32()}`

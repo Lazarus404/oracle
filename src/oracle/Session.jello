@@ -1,0 +1,162 @@
+package oracle;
+
+/* Sessions: an ONNX model loaded into ONNX Runtime, ready to run. Opening a
+ * model and running it wait on ONNX Runtime, so they park only the process
+ * that calls them; other processes run meanwhile.
+ *
+ * A session stays in the process that opened it. Closing one frees the model
+ * at once; a closed session traps when run. An unclosed session is freed when
+ * it is collected. */
+
+import type { Tensor, TensorInfo } from oracle.Tensor;
+import { encodeAll, decodeFrom, dtypeOf, named } from oracle.Tensor;
+
+load {
+  providers, session_open, session_open_bytes, session_close, session_info, session_run
+} from oracle;
+
+// An ONNX Runtime session.
+typedef Handle = abstract;
+
+// The execution providers' names, each ending in a zero byte.
+let _providers: () -> Bytes = providers;
+// A session, or Bytes saying why the model would not open; then the provider and thread count.
+let _open: (Bytes, I32, I32) -> Dynamic = session_open;
+let _openBytes: (Bytes, I32, I32) -> Dynamic = session_open_bytes;
+let _close: (Handle) -> Void = session_close;
+// The inputs and outputs, as counts and then name, dtype and shape of each, unpadded.
+let _info: (Handle) -> Bytes = session_info;
+/* Runs the inputs, in the wire format, for the outputs named, each ending in
+ * a zero byte, or all; a u32 status, then the outputs or why the run failed. */
+let _run: (Handle, Bytes, Bytes) -> Bytes = session_run;
+
+const _RUN_OK = 0;
+
+// Where ONNX Runtime runs a model: on the processor, or on a GPU through CUDA or Core ML.
+export enum Provider { Cpu; Cuda; CoreML; }
+
+/* How to open a session: the execution provider, and how many threads one
+ * run may use, 0 leaving the choice to ONNX Runtime. */
+export typedef Options = { let provider: Provider; let threads: I32; };
+
+// The options a session opens with when given none: the processor, and one thread.
+export let defaultOptions = fn(): Options { { provider: Provider.Cpu, threads: 1 } };
+
+// The names of the execution providers this ONNX Runtime offers, such as "CPUExecutionProvider".
+export let availableProviders = fn(): Array<Bytes> {
+  let names = _providers().split("\x00");
+  names.pop();
+  names
+};
+
+let _providerId = fn(provider: Provider): I32 {
+  match (provider) { Cpu => 0, Cuda => 1, CoreML => 2 }
+};
+
+// Reads COUNT entries of a session's inputs or outputs from RAW at START; where they end.
+let _readInfos = fn(raw: Bytes, start: I32, count: I32, out: Array<TensorInfo>): I32 {
+  let at = start;
+  while (out.len() < count) {
+    let nameLength = raw.readU32Le(at);
+    let name = raw.slice(at + 4, nameLength);
+    at += 4 + nameLength;
+    let dtype = dtypeOf(raw.readU32Le(at));
+    let shape = Array.new<I32>(raw.readU32Le(at + 4));
+    at += 8;
+    let i = 0;
+    while (i < shape.len()) { shape[i] = raw.readI32Le(at); at += 4; i++; }
+    out.push({ name: name, dtype: dtype, shape: shape });
+  }
+  at
+};
+
+/* A model loaded into ONNX Runtime. inputs and outputs say what the model
+ * takes and gives, in its order. Make one with open or openBytes. */
+export typedef Session = {
+  let handle: Handle;
+  let inputs: Array<TensorInfo>;
+  let outputs: Array<TensorInfo>;
+};
+export prototype Session {
+  init(handle: Handle) {
+    this.handle = handle;
+    let raw = _info(handle);
+    this.inputs = Array.new<TensorInfo>(0);
+    this.outputs = Array.new<TensorInfo>(0);
+    let at = _readInfos(raw, 8, raw.readU32Le(0), this.inputs);
+    _readInfos(raw, at, raw.readU32Le(4), this.outputs);
+  };
+
+  // Frees the model now, rather than when the session is collected; closing twice does nothing.
+  close(): Null { _close(this.handle); null };
+
+  // The names of the model's inputs.
+  inputNames(): Array<Bytes> { this.inputs.map(fn(i: TensorInfo): Bytes { i.name }) };
+
+  // The names of the model's outputs.
+  outputNames(): Array<Bytes> { this.outputs.map(fn(o: TensorInfo): Bytes { o.name }) };
+
+  /* Runs the model on INPUTS, matched to its inputs by name, and gives its
+   * outputs: those named in OUTPUTS, in that order, or else all of them.
+   * Throws when an input is missing or the model has none of its name, or
+   * when ONNX Runtime refuses the inputs, as for a shape the model does not
+   * take or an unknown output. */
+  run(inputs: Array<Tensor>, ?outputs: Array<Bytes>): Array<Tensor> {
+    let names = outputs == null ? "" : outputs.map(fn(n: Bytes): Bytes { n + "\x00" }).join("");
+    if (outputs != null && outputs.len() == 0) {
+      throw "Session.run: no outputs are asked for";
+    }
+    for (name in outputs ?? []) {
+      if (name == "" || name.contains("\x00")) {
+        throw `Session.run: ${name} cannot be the name of an output`;
+      }
+    }
+    let known = this.inputNames();
+    for (input in inputs) {
+      if (!known.contains(input.name)) { throw `Session.run: the model has no input ${input.name}`; }
+    }
+    for (input in this.inputs) {
+      if (named(inputs, input.name) == null) { throw `Session.run: the input ${input.name} is missing`; }
+    }
+    let raw = _run(this.handle, encodeAll(inputs), names);
+    if (raw.readU32Le(0) != _RUN_OK) { throw `Session.run: ${raw.slice(4, raw.len() - 4)}`; }
+    decodeFrom(raw, 4)
+  };
+
+  // Runs the model on the one tensor INPUT, and gives its first output.
+  runOne(input: Tensor): Tensor { this.run([input])[0] };
+};
+
+// Makes a session of the handle, or throws the message the native gave instead.
+let _session = fn(caller: Bytes, opened: Dynamic): Session {
+  if (opened is Bytes) { throw `Session.${caller}: ${opened as Bytes}`; }
+  new Session(opened as Handle)
+};
+
+let _checked = fn(caller: Bytes, options: Options): Options {
+  if (options.threads < 0) { throw `Session.${caller}: threads cannot be negative`; }
+  options
+};
+
+/* Opens the ONNX model at PATH, with OPTIONS or else defaultOptions(); throws
+ * when the model cannot be read or loaded, or the provider is not available. */
+export let open = fn(path: Bytes, ?options: Options): Session {
+  let o = _checked("open", options ?? defaultOptions());
+  _session("open", _open(path, _providerId(o.provider), o.threads))
+};
+
+/* Opens the ONNX model held in MODEL, as open does a file; throws when the
+ * model cannot be loaded, or the provider is not available. */
+export let openBytes = fn(model: Bytes, ?options: Options): Session {
+  let o = _checked("openBytes", options ?? defaultOptions());
+  _session("openBytes", _openBytes(model, _providerId(o.provider), o.threads))
+};
+
+/* Opens the model at PATH, gives the session to BODY, and closes it when BODY
+ * returns or throws; what BODY returns. */
+export let withSession<T> = fn(path: Bytes, body: (Session) -> T, ?options: Options): T {
+  let session = open(path, options ?? defaultOptions());
+  let result = try { body(session) } catch (e) { session.close(); throw e; };
+  session.close();
+  result
+};

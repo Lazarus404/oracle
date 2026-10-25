@@ -1,0 +1,24 @@
+// expect: trained in Jello: accuracy 1.0, [0.15, 0.85] is class 1
+// expect: run by ONNX Runtime: [0.15, 0.85] is class 1, [0.85, 0.15] is class 0
+// Fits a classifier in Jello, then runs the same kind of model exported to ONNX.
+import { Linear } from oracle.Train;
+import { inferAll } from oracle.Infer;
+import { fromF32, argmax } from oracle.Tensor;
+import type { Tensor } from oracle.Tensor;
+
+// Two features and a class: class 1 when the second feature is the larger.
+let rows = [
+  [0.1f32, 0.9f32, 1.0f32], [0.2f32, 0.8f32, 1.0f32],
+  [0.9f32, 0.1f32, 0.0f32], [0.8f32, 0.2f32, 0.0f32]
+];
+let model = new Linear(2, 2).fit(rows, 80, 0.2f32);
+let trained = `trained in Jello: accuracy ${model.accuracy(rows)}, [0.15, 0.85] is class `
+  + `${model.predictClass([0.15f32, 0.85f32])}`;
+
+// linear.onnx takes four features, the last two unused here.
+let inputs = [
+  fromF32("X", [1, 4], [0.15f32, 0.85f32, 0.0f32, 0.0f32]),
+  fromF32("X", [1, 4], [0.85f32, 0.15f32, 0.0f32, 0.0f32])
+];
+let classes = inferAll("fixtures/linear.onnx", inputs).map(fn(t: Tensor): I32 { argmax(t.toF32()) });
+trained + "\n" + `run by ONNX Runtime: [0.15, 0.85] is class ${classes[0]}, [0.85, 0.15] is class ${classes[1]}`

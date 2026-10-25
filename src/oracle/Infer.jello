@@ -1,0 +1,42 @@
+package oracle;
+
+/* One-shot inference: open a model, run it, and close it again, for when a
+ * program runs a model only now and then. Each input runs on its own, and
+ * gives the model's first output. To run a model often, keep a Session open
+ * instead. */
+
+import type { Tensor } from oracle.Tensor;
+import type { Session, Options } from oracle.Session;
+import { open, openBytes } from oracle.Session;
+
+// Runs each of INPUTS through SESSION, closing it when done or when a run throws.
+let _runEach = fn(session: Session, inputs: Array<Tensor>): Array<Tensor> {
+  let outputs = try {
+    inputs.map(fn(input: Tensor): Tensor { session.runOne(input) })
+  } catch (e) {
+    session.close();
+    throw e;
+  };
+  session.close();
+  outputs
+};
+
+// The first output of the model at PATH, run on INPUT.
+export let infer = fn(path: Bytes, input: Tensor, ?options: Options): Tensor {
+  _runEach(open(path, options), [input])[0]
+};
+
+// The first output of the model at PATH for each of INPUTS, which all run on one session.
+export let inferAll = fn(path: Bytes, inputs: Array<Tensor>, ?options: Options): Array<Tensor> {
+  _runEach(open(path, options), inputs)
+};
+
+// The first output of the model held in MODEL, run on INPUT.
+export let inferBytes = fn(model: Bytes, input: Tensor, ?options: Options): Tensor {
+  _runEach(openBytes(model, options), [input])[0]
+};
+
+// The first output of the model held in MODEL for each of INPUTS, which all run on one session.
+export let inferAllBytes = fn(model: Bytes, inputs: Array<Tensor>, ?options: Options): Array<Tensor> {
+  _runEach(openBytes(model, options), inputs)
+};

@@ -1,0 +1,242 @@
+package oracle;
+
+/* Tensors: named arrays of numbers with a shape, as a model takes and gives
+ * them. A tensor's elements live packed in Bytes, little-endian, the last
+ * dimension varying fastest, so they pass to and from ONNX Runtime as they
+ * are.
+ *
+ * The wire format, which encodeAll and decodeAll read and write, is how
+ * tensors cross to native code; packages with natives of their own that make
+ * or take tensors use it too. All numbers are little-endian, and every field
+ * starts at a multiple of 4 bytes:
+ *
+ *   u32 count                      the number of tensors, then for each:
+ *   u32 name length, name          then zero bytes to a multiple of 4
+ *   u32 dtype                      DType's number: F32 1, F64 2, I32 3, I64 4, U8 5
+ *   u32 rank, i32 dims[rank]       the shape
+ *   u32 data length, data          the elements, then zero bytes to a multiple of 4 */
+
+// The type of a tensor's elements.
+export enum DType { F32; F64; I32; I64; U8; }
+
+// The number of bytes one element of a type takes.
+export let elementSize = fn(dtype: DType): I32 {
+  match (dtype) { F32 => 4, F64 => 8, I32 => 4, I64 => 8, U8 => 1 }
+};
+
+// The number the wire format gives a type.
+export let dtypeId = fn(dtype: DType): I32 {
+  match (dtype) { F32 => 1, F64 => 2, I32 => 3, I64 => 4, U8 => 5 }
+};
+
+// The type the wire format numbers ID, or null for one oracle does not pass.
+export let dtypeOf = fn(id: I32): ?DType {
+  match (id) {
+    1 => DType.F32,
+    2 => DType.F64,
+    3 => DType.I32,
+    4 => DType.I64,
+    5 => DType.U8,
+    _ => null,
+  }
+};
+
+// The number of elements a shape holds: the product of its dimensions, 1 for a scalar.
+export let elementCount = fn(shape: Array<I32>): I32 {
+  shape.reduce(1, fn(n: I32, dim: I32): I32 { n * dim })
+};
+
+/* What a model says of one of its inputs or outputs: its name, its element
+ * type, null for one oracle does not pass, and its shape, where -1 is a
+ * dimension the model leaves open, such as the size of a batch. */
+export typedef TensorInfo = { let name: Bytes; let dtype: ?DType; let shape: Array<I32>; };
+
+/* A tensor: a name, an element type, a shape and the elements packed in
+ * data. Making one checks that data holds exactly the elements the shape
+ * needs, and throws when it does not. */
+export typedef Tensor = {
+  let name: Bytes;
+  let dtype: DType;
+  let shape: Array<I32>;
+  let data: Bytes;
+};
+export prototype Tensor {
+  // A tensor of the elements packed in DATA; throws when they do not fill SHAPE.
+  init(name: Bytes, dtype: DType, shape: Array<I32>, data: Bytes) {
+    for (dim in shape) {
+      if (dim < 0) { throw `Tensor: the shape ${shape} of ${name} has a negative dimension`; }
+    }
+    let want = elementCount(shape) * elementSize(dtype);
+    if (data.len() != want) {
+      throw `Tensor: ${name} has ${data.len()} bytes, but a ${dtype} tensor of shape ${shape} has ${want}`;
+    }
+    this.name = name;
+    this.dtype = dtype;
+    this.shape = Array.copy(shape);
+    this.data = data;
+  };
+
+  // The number of elements.
+  elementCount(): I32 { elementCount(this.shape) };
+
+  // The elements of an F32 tensor; throws for another type.
+  toF32(): Array<F32> {
+    this._expect(DType.F32, "toF32");
+    let out = Array.new<F32>(this.elementCount());
+    let i = 0;
+    while (i < out.len()) { out[i] = this.data.readF32Le(i * 4); i++; }
+    out
+  };
+
+  // The elements of an F64 tensor; throws for another type.
+  toF64(): Array<F64> {
+    this._expect(DType.F64, "toF64");
+    let out = Array.new<F64>(this.elementCount());
+    let i = 0;
+    while (i < out.len()) { out[i] = this.data.readF64Le(i * 8); i++; }
+    out
+  };
+
+  // The elements of an I32 tensor; throws for another type.
+  toI32(): Array<I32> {
+    this._expect(DType.I32, "toI32");
+    let out = Array.new<I32>(this.elementCount());
+    let i = 0;
+    while (i < out.len()) { out[i] = this.data.readI32Le(i * 4); i++; }
+    out
+  };
+
+  // The elements of an I64 tensor; throws for another type.
+  toI64(): Array<I64> {
+    this._expect(DType.I64, "toI64");
+    let out = Array.new<I64>(this.elementCount());
+    let i = 0;
+    while (i < out.len()) { out[i] = this.data.readI64Le(i * 8); i++; }
+    out
+  };
+
+  // Throws unless the tensor's elements are of type DTYPE.
+  _expect(dtype: DType, caller: Bytes): Null {
+    if (this.dtype != dtype) { throw `Tensor.${caller}: ${this.name} holds ${this.dtype}`; }
+    null
+  };
+};
+
+// An F32 tensor of VALUES, which must fill SHAPE.
+export let fromF32 = fn(name: Bytes, shape: Array<I32>, values: Array<F32>): Tensor {
+  let buffer = Bytes.new(values.len() * 4);
+  let i = 0;
+  while (i < values.len()) { Bytes.writeF32Le(buffer, i * 4, values[i]); i++; }
+  new Tensor(name, DType.F32, shape, buffer.toString())
+};
+
+// An F64 tensor of VALUES, which must fill SHAPE.
+export let fromF64 = fn(name: Bytes, shape: Array<I32>, values: Array<F64>): Tensor {
+  let buffer = Bytes.new(values.len() * 8);
+  let i = 0;
+  while (i < values.len()) { Bytes.writeF64Le(buffer, i * 8, values[i]); i++; }
+  new Tensor(name, DType.F64, shape, buffer.toString())
+};
+
+// An I32 tensor of VALUES, which must fill SHAPE.
+export let fromI32 = fn(name: Bytes, shape: Array<I32>, values: Array<I32>): Tensor {
+  let buffer = Bytes.new(values.len() * 4);
+  let i = 0;
+  while (i < values.len()) { Bytes.writeI32Le(buffer, i * 4, values[i]); i++; }
+  new Tensor(name, DType.I32, shape, buffer.toString())
+};
+
+// An I64 tensor of VALUES, which must fill SHAPE.
+export let fromI64 = fn(name: Bytes, shape: Array<I32>, values: Array<I64>): Tensor {
+  let buffer = Bytes.new(values.len() * 8);
+  let i = 0;
+  while (i < values.len()) { Bytes.writeI64Le(buffer, i * 8, values[i]); i++; }
+  new Tensor(name, DType.I64, shape, buffer.toString())
+};
+
+// A U8 tensor of the bytes of DATA, such as the pixels of an image, which must fill SHAPE.
+export let fromU8 = fn(name: Bytes, shape: Array<I32>, data: Bytes): Tensor {
+  new Tensor(name, DType.U8, shape, data)
+};
+
+// The tensor named NAME among TENSORS, or null when there is none.
+export let named = fn(tensors: Array<Tensor>, name: Bytes): ?Tensor {
+  tensors.first(fn(t: Tensor): Bool { t.name == name })
+};
+
+// The index of the largest value, the first of equals; -1 for no values.
+export let argmax = fn(values: Array<F32>): I32 {
+  let best = -1;
+  let i = 0;
+  while (i < values.len()) {
+    if (best < 0 || values[i] > values[best]) { best = i; }
+    i++;
+  }
+  best
+};
+
+/* The softmax of VALUES: each value's exponential over the sum of them all,
+ * so they are positive and sum to 1, as probabilities from logits. */
+export let softmax = fn(values: Array<F32>): Array<F32> {
+  let top = values.len() == 0 ? 0.0 : values[argmax(values)] as F64;
+  let exps = values.map(fn(v: F32): F64 { Math.exp((v as F64) - top) });
+  let sum = exps.reduce(0.0, fn(s: F64, e: F64): F64 { s + e });
+  exps.map(fn(e: F64): F32 { (e / sum) as F32 })
+};
+
+// The four bytes of V, little-endian.
+let _u32 = fn(v: I32): Bytes {
+  let buffer = Bytes.new(4);
+  Bytes.writeU32Le(buffer, 0, v);
+  buffer.toString()
+};
+
+// Zero bytes to bring a field of LENGTH bytes to a multiple of 4.
+let _pad = fn(length: I32): Bytes { "\x00\x00\x00".slice(0, (4 - length % 4) % 4) };
+
+// TENSORS in the wire format.
+export let encodeAll = fn(tensors: Array<Tensor>): Bytes {
+  let parts = [_u32(tensors.len())];
+  for (t in tensors) {
+    parts.push(_u32(t.name.len()));
+    parts.push(t.name);
+    parts.push(_pad(t.name.len()));
+    parts.push(_u32(dtypeId(t.dtype)));
+    parts.push(_u32(t.shape.len()));
+    for (dim in t.shape) { parts.push(_u32(dim)); }
+    parts.push(_u32(t.data.len()));
+    parts.push(t.data);
+    parts.push(_pad(t.data.len()));
+  }
+  parts.join("")
+};
+
+// The tensors in RAW, in the wire format, from byte AT on; throws when RAW is not in the format.
+export let decodeFrom = fn(raw: Bytes, start: I32): Array<Tensor> {
+  let malformed = "Tensor.decodeFrom: the tensors are not in the wire format";
+  let at = start;
+  let need = fn(n: I32) { if (n < 0 || at + n > raw.len()) { throw malformed; } };
+  let u32 = fn(): I32 { need(4); let v = raw.readU32Le(at); at += 4; v };
+  let field = fn(n: I32): Bytes {
+    need(n);
+    let bytes = raw.slice(at, n);
+    at += n + (4 - n % 4) % 4;
+    bytes
+  };
+  let count = u32();
+  let out = Array.new<Tensor>(0);
+  while (out.len() < count) {
+    let name = field(u32());
+    let dtype = dtypeOf(u32());
+    if (dtype == null) { throw malformed; }
+    let shape = Array.new<I32>(u32());
+    let i = 0;
+    while (i < shape.len()) { shape[i] = u32(); i++; }
+    out.push(new Tensor(name, dtype, shape, field(u32())));
+  }
+  if (at != raw.len()) { throw malformed; }
+  out
+};
+
+// The tensors in RAW, in the wire format; throws when RAW is not in the format.
+export let decodeAll = fn(raw: Bytes): Array<Tensor> { decodeFrom(raw, 0) };

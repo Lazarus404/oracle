@@ -1,0 +1,95 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import {
+  Tensor, DType, fromF32, fromF64, fromI32, fromI64, fromU8, named, argmax, softmax, encodeAll,
+  decodeAll, decodeFrom, elementCount, elementSize, dtypeId, dtypeOf
+} from oracle.Tensor;
+import { version } from oracle.Meta;
+
+let testVersion = fn(t: Test) {
+  T.equal(t, version(), "0.1.0");
+  null
+};
+
+let testFromAndTo = fn(t: Test) {
+  let f = fromF32("X", [1, 4], [1.0f32, 2.0f32, 3.0f32, 4.0f32]);
+  T.equal(t, f.dtype, DType.F32);
+  T.equal(t, f.data.len(), 16);
+  T.equal(t, f.elementCount(), 4);
+  T.equal(t, f.toF32(), [1.0f32, 2.0f32, 3.0f32, 4.0f32]);
+  T.equal(t, fromI32("ids", [3], [1, -2, 3]).toI32(), [1, -2, 3]);
+  T.equal(t, fromI64("big", [2], [9000000000i64, -1i64]).toI64(), [9000000000i64, -1i64]);
+  T.equal(t, fromF64("d", [2, 1], [0.5, -2.25]).toF64(), [0.5, -2.25]);
+  T.equal(t, fromU8("px", [2, 2], "\x01\x02\x03\x04").data, "\x01\x02\x03\x04");
+  T.equal(t, fromF32("scalar", [], [7.0f32]).toF32(), [7.0f32]);
+  T.equal(t, fromF32("empty", [0, 4], []).elementCount(), 0);
+  null
+};
+
+let testChecksShape = fn(t: Test) {
+  T.throws(t, fn() { fromF32("X", [1, 4], [1.0f32, 2.0f32, 3.0f32]); null });
+  T.throws(t, fn() { fromI32("X", [-1, 2], [1, 2]); null });
+  T.throws(t, fn() { new Tensor("X", DType.I64, [2], "12345678"); null });
+  T.throws(t, fn() { fromI32("X", [1], [1]).toF32(); null });
+  null
+};
+
+let testDTypes = fn(t: Test) {
+  for (dtype in [DType.F32, DType.F64, DType.I32, DType.I64, DType.U8]) {
+    T.equal(t, dtypeOf(dtypeId(dtype)), dtype);
+  }
+  T.isNull(t, dtypeOf(0));
+  T.equal(t, elementSize(DType.F64), 8);
+  T.equal(t, elementCount([2, 3, 4]), 24);
+  T.equal(t, elementCount([]), 1);
+  null
+};
+
+let testWire = fn(t: Test) {
+  let x = fromF32("X", [1, 4], [1.0f32, 2.0f32, 3.0f32, 4.0f32]);
+  let raw = encodeAll([x]);
+  T.equal(t, raw.len(), 48);
+  let back = decodeAll(raw);
+  T.equal(t, back.len(), 1);
+  T.equal(t, back[0].name, "X");
+  T.equal(t, back[0].shape, [1, 4]);
+  T.equal(t, back[0].toF32(), x.toF32());
+  let pair = decodeAll(encodeAll([fromU8("abcde", [3], "xyz"), fromI64("n", [1], [5i64])]));
+  T.equal(t, pair[0].name, "abcde");
+  T.equal(t, pair[0].data, "xyz");
+  T.equal(t, pair[1].toI64(), [5i64]);
+  T.equal(t, decodeAll(encodeAll([])).len(), 0);
+  T.equal(t, decodeFrom("skip" + raw, 4)[0].name, "X");
+  T.throws(t, fn() { decodeAll(raw.slice(0, 40)); null });
+  T.throws(t, fn() { decodeAll(raw + "\x00\x00\x00\x00"); null });
+  null
+};
+
+let testNamed = fn(t: Test) {
+  let tensors = [fromI32("a", [1], [1]), fromI32("b", [1], [2])];
+  let b = named(tensors, "b");
+  T.equal(t, b == null ? [] : b.toI32(), [2]);
+  T.isNull(t, named(tensors, "c"));
+  null
+};
+
+let testArgmax = fn(t: Test) {
+  T.equal(t, argmax([0.1f32, 0.9f32, 0.2f32, 0.3f32]), 1);
+  T.equal(t, argmax([2.0f32, 2.0f32]), 0);
+  T.equal(t, argmax([-3.0f32, -1.0f32]), 1);
+  T.equal(t, argmax([]), -1);
+  null
+};
+
+let testSoftmax = fn(t: Test) {
+  let p = softmax([1.0f32, 2.0f32, 3.0f32]);
+  let sum = p.reduce(0.0f32, fn(s: F32, v: F32): F32 { s + v });
+  T.isTrue(t, sum > 0.999f32 && sum < 1.001f32);
+  T.isTrue(t, p[0] < p[1] && p[1] < p[2]);
+  T.equal(t, softmax([0.0f32, 0.0f32]), [0.5f32, 0.5f32]);
+  T.equal(t, softmax([1000.0f32, 0.0f32])[0], 1.0f32);
+  T.equal(t, softmax([]).len(), 0);
+  null
+};

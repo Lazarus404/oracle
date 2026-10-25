@@ -1,0 +1,46 @@
+package oracle;
+
+/* Rows of tabular data: features followed by one last column, the label of a
+ * classifier's row or the target of a regression's. A label is a class
+ * number: a whole number is that class, and any other value is class 1 from
+ * 0.5 up and class 0 below, for data labelled with probabilities. */
+
+// A classifier's row: its features and its class.
+export typedef LabelledRow = { let features: Array<F32>; let label: I32; };
+
+// A regression's row: its features and the value to predict.
+export typedef RegressionRow = { let features: Array<F32>; let target: F32; };
+
+// The class a label column holds.
+let _classOf = fn(value: F32): I32 {
+  let whole = value as I32;
+  if ((whole as F32) == value) { whole } else if (value >= 0.5f32) { 1 } else { 0 }
+};
+
+// The features of ROW, all but its last column.
+let _features = fn(row: Array<F32>): Array<F32> {
+  row.len() == 0 ? Array.new<F32>(0) : row.slice(0, row.len() - 1)
+};
+
+// ROW as features and a class; no features and class 0 for an empty row.
+export let labelled = fn(row: Array<F32>): LabelledRow {
+  { features: _features(row), label: row.len() == 0 ? 0 : _classOf(row[row.len() - 1]) }
+};
+
+// ROW as features and a target; no features and target 0 for an empty row.
+export let regression = fn(row: Array<F32>): RegressionRow {
+  { features: _features(row), target: row.len() == 0 ? 0.0f32 : row[row.len() - 1] }
+};
+
+// The number of features in ROW: all its columns but the last.
+export let featureCount = fn(row: Array<F32>): I32 { row.len() == 0 ? 0 : row.len() - 1 };
+
+// The class of each of ROWS.
+export let labels = fn(rows: Array<Array<F32>>): Array<I32> {
+  rows.map(fn(row: Array<F32>): I32 { labelled(row).label })
+};
+
+// The number of classes ROWS need: one more than the largest class among them, and at least 1.
+export let classCount = fn(rows: Array<Array<F32>>): I32 {
+  labels(rows).reduce(0, fn(top: I32, label: I32): I32 { label > top ? label : top }) + 1
+};

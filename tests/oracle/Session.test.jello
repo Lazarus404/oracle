@@ -1,0 +1,106 @@
+package oracle;
+
+import type { Test } from std.testing;
+import std.testing as T;
+import type { Session } from oracle.Session;
+import type { Tensor } from oracle.Tensor;
+import {
+  Provider, open, openBytes, defaultOptions, availableProviders, withSession
+} from oracle.Session;
+import { DType, fromF32, named } from oracle.Tensor;
+import { readText } from std.io.File;
+
+let identity = "fixtures/identity.onnx";
+
+let x = fn(a: F32, b: F32, c: F32, d: F32): Tensor { fromF32("X", [1, 4], [a, b, c, d]) };
+
+let testProviders = fn(t: Test) {
+  T.isTrue(t, availableProviders().contains("CPUExecutionProvider"));
+  T.equal(t, defaultOptions(), { provider: Provider.Cpu, threads: 1 });
+  null
+};
+
+let testInfo = fn(t: Test) {
+  let s = open(identity);
+  T.equal(t, s.inputs, [{ name: "X", dtype: DType.F32, shape: [1, 4] }]);
+  T.equal(t, s.outputs, [{ name: "Y", dtype: DType.F32, shape: [1, 4] }]);
+  T.equal(t, s.inputNames(), ["X"]);
+  T.equal(t, s.outputNames(), ["Y"]);
+  s.close();
+  null
+};
+
+let testRun = fn(t: Test) {
+  let s = open(identity);
+  let outs = s.run([x(1.0f32, 2.0f32, 3.0f32, 4.0f32)]);
+  T.equal(t, outs.len(), 1);
+  T.equal(t, outs[0].name, "Y");
+  T.equal(t, outs[0].shape, [1, 4]);
+  T.equal(t, outs[0].toF32(), [1.0f32, 2.0f32, 3.0f32, 4.0f32]);
+  T.equal(t, s.runOne(x(0.5f32, 0.0f32, 0.0f32, -1.0f32)).toF32(), [0.5f32, 0.0f32, 0.0f32, -1.0f32]);
+  s.close();
+  null
+};
+
+let testRunNamedOutputs = fn(t: Test) {
+  let s = openBytes(readText(identity));
+  let outs = s.run([x(1.0f32, 2.0f32, 3.0f32, 4.0f32)], ["Y"]);
+  let y = named(outs, "Y");
+  T.equal(t, y == null ? [] : y.toF32(), [1.0f32, 2.0f32, 3.0f32, 4.0f32]);
+  T.throws(t, fn() { s.run([x(1.0f32, 2.0f32, 3.0f32, 4.0f32)], ["Z"]); null });
+  T.throws(t, fn() { s.run([x(1.0f32, 2.0f32, 3.0f32, 4.0f32)], []); null });
+  T.throws(t, fn() { s.run([x(1.0f32, 2.0f32, 3.0f32, 4.0f32)], ["a\x00b"]); null });
+  s.close();
+  null
+};
+
+let testRunRefused = fn(t: Test) {
+  let s = open(identity);
+  T.throws(t, fn() { s.run([fromF32("Q", [1, 4], [1.0f32, 2.0f32, 3.0f32, 4.0f32])]); null });
+  T.throws(t, fn() { s.run([fromF32("X", [2, 2], [1.0f32, 2.0f32, 3.0f32, 4.0f32])]); null });
+  T.throws(t, fn() { s.run([]); null });
+  // A refused run leaves the session usable.
+  T.equal(t, s.runOne(x(1.0f32, 1.0f32, 1.0f32, 1.0f32)).toF32(), [1.0f32, 1.0f32, 1.0f32, 1.0f32]);
+  s.close();
+  null
+};
+
+let testOpenRefused = fn(t: Test) {
+  T.throws(t, fn() { open("fixtures/missing.onnx"); null });
+  T.throws(t, fn() { open(""); null });
+  T.throws(t, fn() { openBytes("not a model"); null });
+  T.throws(t, fn() { open(identity, { provider: Provider.Cpu, threads: -1 }); null });
+  let message = try { open("fixtures/missing.onnx"); "" } catch (e) { e as Bytes };
+  T.isTrue(t, message.startsWith("Session.open: cannot load the model"));
+  null
+};
+
+let testOptions = fn(t: Test) {
+  let s = open(identity, { provider: Provider.Cpu, threads: 0 });
+  T.equal(t, s.runOne(x(1.0f32, 2.0f32, 3.0f32, 4.0f32)).toF32()[3], 4.0f32);
+  s.close();
+  if (!availableProviders().contains("CUDAExecutionProvider")) {
+    T.throws(t, fn() { open(identity, { provider: Provider.Cuda, threads: 1 }); null });
+  }
+  null
+};
+
+let testWithSession = fn(t: Test) {
+  let inputs = withSession(identity, fn(s: Session): I32 { s.inputs.len() });
+  T.equal(t, inputs, 1);
+  let kept = Array.new<Session>(0);
+  T.throws(t, fn() {
+    withSession(identity, fn(s: Session): I32 { kept.push(s); throw "inside"; 0 });
+    null
+  });
+  T.equal(t, kept.len(), 1);
+  null
+};
+
+let testCloseTwice = fn(t: Test) {
+  let s = open(identity);
+  s.close();
+  s.close();
+  T.equal(t, s.inputNames(), ["X"]);
+  null
+};

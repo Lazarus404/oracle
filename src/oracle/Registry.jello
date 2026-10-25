@@ -1,0 +1,65 @@
+package oracle;
+
+/* A registry: a catalogue of models by id, so a program can name a model
+ * once, where it is set up, and open it by id wherever it is used. */
+
+import type { TensorInfo } from oracle.Tensor;
+import type { Session, Options } from oracle.Session;
+import { open, defaultOptions } from oracle.Session;
+
+// A model a registry knows: its id and the path of its ONNX file.
+export typedef Entry = { let id: Bytes; let path: Bytes; };
+
+// What a model takes and gives, as a session says, under its id and path.
+export typedef ModelInfo = {
+  let id: Bytes;
+  let path: Bytes;
+  let inputs: Array<TensorInfo>;
+  let outputs: Array<TensorInfo>;
+};
+
+/* Models by id, each opened with the registry's options. Registering an id
+ * again replaces its path. */
+export typedef Registry = { let entries: Array<Entry>; let options: Options; };
+export prototype Registry {
+  // An empty registry, whose models open with OPTIONS, or else the session's defaults.
+  init(?options: Options) {
+    this.entries = Array.new<Entry>(0);
+    this.options = options ?? defaultOptions();
+  };
+
+  // Registers the model at PATH as ID, in place of any model already there.
+  register(id: Bytes, path: Bytes): Registry {
+    let entry: Entry = { id: id, path: path };
+    let at = 0;
+    while (at < this.entries.len() && this.entries[at].id != id) { at++; }
+    if (at == this.entries.len()) { this.entries.push(entry); } else { this.entries[at] = entry; }
+    this
+  };
+
+  // The ids registered, in the order they were first registered.
+  ids(): Array<Bytes> { this.entries.map(fn(e: Entry): Bytes { e.id }) };
+
+  // The path registered as ID, or null when there is none.
+  path(id: Bytes): ?Bytes {
+    let entry = this.entries.first(fn(e: Entry): Bool { e.id == id });
+    entry == null ? null : entry.path
+  };
+
+  // Opens the model registered as ID; throws when there is none, or it will not open.
+  open(id: Bytes): Session { open(this._path(id, "open"), this.options) };
+
+  // What the model registered as ID takes and gives; throws when there is none, or it will not open.
+  describe(id: Bytes): ModelInfo {
+    let path = this._path(id, "describe");
+    let session = open(path, this.options);
+    session.close();
+    { id: id, path: path, inputs: session.inputs, outputs: session.outputs }
+  };
+
+  _path(id: Bytes, caller: Bytes): Bytes {
+    let path = this.path(id);
+    if (path == null) { throw `Registry.${caller}: no model is registered as ${id}`; }
+    path
+  };
+};

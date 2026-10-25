@@ -1,0 +1,26 @@
+package oracle;
+
+import type { Test } from std.testing;
+import degust.Golden as G;
+import { open } from oracle.Session;
+import { fromF32 } from oracle.Tensor;
+
+// V to four decimal places, so that kernels that round differently agree.
+let rounded = fn(v: F32): F64 { Math.round((v as F64) * 10000.0) / 10000.0 };
+
+/* What linear.onnx says of itself, and its logits for a sweep of inputs, so a
+ * change to how sessions read or run a model shows as a difference. */
+let testLinearSweep = fn(t: Test) {
+  let session = open("fixtures/linear.onnx");
+  let lines = [`inputs ${session.inputs}`, `outputs ${session.outputs}`];
+  let i = 0;
+  while (i <= 4) {
+    let a = (i as F32) / 4.0f32;
+    let features = [a, 1.0f32 - a, 0.0f32, 0.0f32];
+    lines.push(`${features} -> ${session.runOne(fromF32("X", [1, 4], features)).toF32().map(rounded)}`);
+    i++;
+  }
+  session.close();
+  G.equal(t, "tests/oracle/linear-sweep.golden", lines.join("\n") + "\n");
+  null
+};
